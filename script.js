@@ -52,7 +52,13 @@ const DEFAULT_SETTINGS = Object.freeze({
   warnThreshold: 80,       // نسبة الصرف التي يظهر عندها "اقتربت من الحد"
   theme: 'auto',
   createdAt: null,
+  smsAccounts: [],         // آخر أرقام الحساب/البطاقة التي تُخصم رسائلها (فارغة = الكل)
+  smsMerchants: {},        // تصنيفات تعلّمها التطبيق من اختياراتك: متجر ← تصنيف
+  smsSeen: [],             // بصمات الرسائل التي أُضيفت حتى لا تتكرر
 });
+
+/** مصروف من رسالة بنك لم يُعرف تصنيفه */
+const UNCATEGORIZED = Object.freeze({ id: '', name: 'بدون تصنيف', icon: '❔' });
 
 const DEFAULT_CATEGORIES = Object.freeze([
   { id: 'food', name: 'أكل وشرب', icon: '🍔', builtIn: true },
@@ -447,6 +453,7 @@ const Periods = {
    ========================================================= */
 const Data = {
   category(id) {
+    if (id === '') return UNCATEGORIZED;
     return state.categories.find((c) => c.id === id) || state.categories.find((c) => c.id === 'other') || { id: 'other', name: 'أخرى', icon: '📦' };
   },
 
@@ -461,6 +468,10 @@ const Data = {
   },
 
   expenses() { return state.transactions.filter((t) => t.type === 'expense'); },
+
+  uncategorized() {
+    return Data.expenses().filter((t) => t.categoryId === '').sort((a, b) => (b.date + (b.createdAt || '')).localeCompare(a.date + (a.createdAt || '')));
+  },
 
   transfers() { return state.transactions.filter((t) => t.type === 'transfer'); },
 
@@ -1183,6 +1194,13 @@ const C = {
       </div>`;
   },
 
+  uncategorizedBanner() {
+    const count = Data.uncategorized().length;
+    if (!count) return '';
+    const label = count === 1 ? 'مصروف واحد' : count === 2 ? 'مصروفان' : `${count} ${count <= 10 ? 'مصروفات' : 'مصروفًا'}`;
+    return `<button type="button" class="callout warn callout-btn" data-action="sms-classify">${Utils.icon('tag')}<p>${label} بدون تصنيف. اضغط لاختيار التصنيف.</p></button>`;
+  },
+
   /** صف مصروف في القوائم المختصرة */
   expenseRow(t) {
     const cat = Data.category(t.categoryId);
@@ -1383,6 +1401,8 @@ const Pages = {
       ${b.shortfall > 0 && b.anchored ? `<div class="callout danger" style="margin-bottom:16px">${Utils.icon('alert')}<p>لا يوجد متاح للمصروف اليومي: الرصيد الحالي ${Utils.money(bal.main + row.spent)}${b.fixedUnpaid > 0 ? ` − مصاريف شهرية لم تُدفع ${Utils.money(b.fixedUnpaid)}` : ''} − المستهدف ${Utils.money(month.retainTarget)} = عجز ${Utils.money(b.shortfall)}.</p></div>` : ''}
       ${b.shortfall > 0 && !b.anchored ? `<div class="callout danger" style="margin-bottom:16px">${Utils.icon('alert')}<p>لا توجد ميزانية للمصروف اليومي هذا الشهر: الراتب ${Utils.money(month.salary)}${b.opening > 0 ? ` + الرصيد السابق ${Utils.money(b.opening)}` : ''}${b.boosts > 0 ? ` + إضافات ${Utils.money(b.boosts)}` : ''} − المصاريف الشهرية ${Utils.money(b.fixedTotal)}${b.fixedUnpaid > 0 ? ` (غير المدفوع منها ${Utils.money(b.fixedUnpaid)})` : ''} − المستهدف ${Utils.money(month.retainTarget)}${b.priorSpent > 0 ? ` − المصروف قبل بدء التسجيل ${Utils.money(b.priorSpent)}` : ''}${b.outflows > 0 ? ` − المحوّل للصناديق ${Utils.money(b.outflows)}` : ''} = عجز ${Utils.money(b.shortfall)}. خفّض المبلغ المستهدف أو راجع المصاريف الشهرية (إذا كانت مدفوعة ضمن المصروف السابق فعلّمها كمدفوعة واخصمها من المصروف السابق).</p></div>` : ''}
 
+      ${C.uncategorizedBanner()}
+
       <div class="dash-top">
         <section class="hero status-${status}" aria-label="ميزانية اليوم">
           <div class="hero-top">
@@ -1401,6 +1421,7 @@ const Pages = {
           ${notes.length ? `<p class="hero-note">${notes.map((n) => `<span>${n}</span>`).join('')}</p>` : ''}
           <div class="hero-actions">
             <button type="button" class="btn btn-hero" data-action="add-expense">${Utils.icon('plus')} إضافة مصروف</button>
+            <button type="button" class="btn btn-hero-ghost" data-action="sms-open">${Utils.icon('inbox')} من الرسائل</button>
           </div>
         </section>
 
@@ -1494,9 +1515,11 @@ const Pages = {
   /* ---------------- المصروفات ---------------- */
   expenses() {
     const f = state.ui.filters;
-    const catOptions = [{ value: 'all', label: 'كل التصنيفات' }, ...state.categories.map((c) => ({ value: c.id, label: `${c.icon} ${c.name}` }))];
+    const catOptions = [{ value: 'all', label: 'كل التصنيفات' }, { value: 'none', label: '❔ بدون تصنيف' }, ...state.categories.map((c) => ({ value: c.id, label: `${c.icon} ${c.name}` }))];
     const month = Data.currentMonth();
     return `
+      <div style="margin-bottom:12px"><button type="button" class="btn btn-soft btn-block" data-action="sms-open">${Utils.icon('inbox')} إضافة من رسائل البنك</button></div>
+      ${C.uncategorizedBanner()}
       <div class="toolbar" role="search">
         <div class="search">
           <label class="sr-only" for="fq">بحث</label>
@@ -1545,7 +1568,7 @@ const Pages = {
     const all = Data.expenses();
 
     const filtered = all.filter((t) => {
-      if (f.category !== 'all' && t.categoryId !== f.category) return false;
+      if (f.category !== 'all' && t.categoryId !== (f.category === 'none' ? '' : f.category)) return false;
       if (f.account !== 'all' && t.account !== f.account) return false;
       if (f.from && t.date < f.from) return false;
       if (f.to && t.date > f.to) return false;
@@ -2020,6 +2043,23 @@ const Pages = {
           </section>
 
           <section class="card">
+            <div class="card-head"><h3 class="card-title">${Utils.icon('inbox')} رسائل البنك</h3></div>
+            <form class="form" data-form="smsSettings" novalidate>
+              <div class="field" data-field="accounts">
+                <label class="label" for="smsAcc">آخر 4 أرقام من حسابك الأساسي وبطاقته</label>
+                <input id="smsAcc" class="input" name="accounts" type="text" inputmode="text" dir="ltr" style="text-align:right" maxlength="60" placeholder="1234, 0987" value="${Utils.escape(s.smsAccounts.join(', '))}" autocomplete="off">
+                <p class="field-hint">تُحسب رسائل هذه الأرقام فقط، ويُتجاهل أي حساب آخر. اتركها فارغة لقبول الكل. لا تكتب الرقم كاملًا.</p>
+                <p class="field-error" data-error-for="accounts"></p>
+              </div>
+              <button type="submit" class="btn btn-primary">حفظ الأرقام</button>
+            </form>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px">
+              <button type="button" class="btn btn-soft btn-sm" data-action="sms-open">إضافة من الرسائل</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-action="sms-guide">طريقة الربط بالآيفون</button>
+            </div>
+          </section>
+
+          <section class="card">
             <div class="card-head"><h3 class="card-title">${Utils.icon('sun')} المظهر</h3></div>
             <div class="seg" role="group" aria-label="المظهر">
               <button type="button" data-action="set-theme" data-theme="light" class="${s.theme === 'light' ? 'is-active' : ''}">فاتح</button>
@@ -2160,7 +2200,7 @@ const Forms = {
     const first = Data.firstMonth();
     const today = DateUtils.today();
     const isEdit = !!expense;
-    const selectedCat = expense?.categoryId || 'food';
+    const selectedCat = isEdit ? expense.categoryId : 'food';
     const bal = Calc.balances();
 
     const body = `
@@ -2234,7 +2274,9 @@ const Forms = {
     }
 
     if (existing) {
+      const recategorized = existing.categoryId !== values.categoryId;
       Object.assign(existing, values, { updatedAt: new Date().toISOString() });
+      if (recategorized) Sms.learn(existing);
       UI.toast('تم تعديل المصروف');
     } else {
       state.transactions.push({ id: Utils.uid('tx_'), type: 'expense', ...values, createdAt: new Date().toISOString() });
@@ -2764,6 +2806,268 @@ const Forms = {
 };
 
 /* =========================================================
+   10-ب. Sms — إضافة المصروفات من رسائل البنك (التحليل في sms.js)
+   ========================================================= */
+const Sms = {
+  SEEN_LIMIT: 5000,
+  lastBatch: null,
+
+  REASONS: {
+    seen: 'مضافة من قبل',
+    recorded: 'مسجلة يدويًا بنفس المبلغ والتاريخ',
+    before: 'قبل بداية التسجيل في التطبيق',
+    adjusted: 'قبل آخر تعديل للرصيد، ومبلغها محسوب فيه',
+    otherAccount: 'من حساب أو بطاقة أخرى',
+    incoming: 'مبلغ داخل للحساب، وليس خصمًا',
+    declined: 'عملية مرفوضة',
+    otp: 'رمز تحقق',
+    notDebit: 'ليست رسالة خصم',
+    foreign: 'بعملة أجنبية بدون مبلغ بالريال، أضفها يدويًا',
+    noAmount: 'لم يُعرف المبلغ، أضفها يدويًا',
+  },
+
+  /** يضيف مصروفات النص ويعيد ملخص ما حدث */
+  process(text) {
+    const s = state.settings;
+    const today = DateUtils.today();
+    const seen = new Set(s.smsSeen);
+    const first = Data.firstMonth();
+    const lastAdjust = state.transactions.filter((t) => t.type === 'adjust').sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
+    const adjustTime = lastAdjust ? new Date(lastAdjust.createdAt).toTimeString().slice(0, 5) : '';
+    // العمليات المسجلة يدويًا: كل واحدة تقابل رسالة واحدة فقط
+    const manual = state.transactions.filter((t) => t.source !== 'sms'
+      && ((t.type === 'expense' && t.account === 'main') || (t.type === 'transfer' && t.from === 'main')));
+    const batch = { added: [], fixed: [], skipped: [], keys: [] };
+
+    BankSms.split(text).forEach((msg) => {
+      const r = BankSms.parse(msg, { today, accounts: s.smsAccounts, learned: s.smsMerchants });
+      const skip = (reason) => batch.skipped.push({ reason, text: r.ok ? `${r.description} · ${Utils.money(r.amount)}` : r.body.replace(/\s+/g, ' ').slice(0, 90) });
+      if (!r.ok) { skip(r.reason); return; }
+      if (seen.has(r.key)) { skip('seen'); return; }
+
+      const month = Data.monthForDate(r.date);
+      if (!month || r.date < first.start || (month.trackFrom && r.date < month.trackFrom)) { skip('before'); return; }
+      if (lastAdjust && (r.date < lastAdjust.date || (r.date === lastAdjust.date && r.time && r.time < adjustTime))) { skip('adjusted'); return; }
+
+      seen.add(r.key);
+      batch.keys.push(r.key);
+      const dup = manual.findIndex((t) => t.amount === r.amount && t.date === r.date);
+      if (dup >= 0) { manual.splice(dup, 1); skip('recorded'); return; }
+
+      // نفس مبلغ مصروف شهري لم يُدفع: نعلّمه مدفوعًا بدل خصمه مرتين
+      const item = month.fixedItems.find((i) => !i.paid && i.amount === r.amount);
+      if (item) {
+        item.paid = true;
+        item.paidDate = r.date;
+        batch.fixed.push({ monthId: month.id, id: item.id, name: item.name, amount: item.amount });
+        return;
+      }
+
+      const tx = {
+        id: Utils.uid('tx_'), type: 'expense', amount: r.amount,
+        categoryId: state.categories.some((c) => c.id === r.categoryId) ? r.categoryId : '',
+        description: r.description.slice(0, 120), date: r.date, account: 'main',
+        source: 'sms', merchant: r.merchant, createdAt: new Date().toISOString(),
+      };
+      state.transactions.push(tx);
+      batch.added.push(tx.id);
+    });
+
+    if (batch.keys.length) {
+      s.smsSeen = [...seen].slice(-Sms.SEEN_LIMIT);
+      Store.save('settings', 'transactions', 'months');
+      Sms.lastBatch = batch;
+    }
+    return batch;
+  },
+
+  run(text) {
+    const batch = Sms.process(text);
+    UI.closeAllModals();
+    App.render();
+    Sms.openSummary(batch);
+  },
+
+  /** رابط الأتمتة: ‎#sms=نص الرسالة (الجزء بعد # لا يُرسل للخادم) */
+  consumeHash() {
+    if (!location.hash.startsWith('#sms=')) return false;
+    let text = '';
+    try { text = decodeURIComponent(location.hash.slice(5)); } catch (e) { /* رابط تالف */ }
+    history.replaceState(null, '', `${location.pathname}#dashboard`);
+    App.render();
+    if (!state.settings.setupDone) return true;
+    if (text.trim()) Sms.run(text); else Sms.open();
+    return true;
+  },
+
+  open() {
+    UI.modal({
+      title: 'إضافة من رسائل البنك',
+      body: `
+        <form class="form" data-form="sms" novalidate>
+          <input type="file" id="smsFile" accept=".txt,text/plain" hidden>
+          <div class="grid-2">
+            <button type="button" class="btn btn-soft btn-block" data-action="sms-file">${Utils.icon('upload')} اختيار ملف الرسائل</button>
+            <button type="button" class="btn btn-secondary btn-block" data-action="sms-paste">${Utils.icon('inbox')} لصق الرسالة</button>
+          </div>
+          <div class="field" data-field="text">
+            <label class="label" for="smsText">نص الرسالة</label>
+            <textarea id="smsText" class="textarea" name="text" rows="6" placeholder="الصق رسالة أو أكثر، واترك سطرًا فارغًا بين كل رسالتين"></textarea>
+            <p class="field-error" data-error-for="text"></p>
+          </div>
+          ${C.formActions('إضافة المصروفات')}
+        </form>
+        <div style="text-align:center;margin-top:14px"><button type="button" class="link-btn" data-action="sms-guide">طريقة التقاط الرسائل تلقائيًا في الآيفون</button></div>`,
+    });
+  },
+
+  submit(form) {
+    const text = form.querySelector('[name="text"]').value;
+    if (!text.trim()) { Forms.showErrors(form, { text: 'الصق رسالة البنك أولًا.' }); return; }
+    Sms.run(text);
+  },
+
+  async readFile(input) {
+    const file = input.files[0];
+    input.value = '';
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) { UI.toast('الملف كبير جدًا. احذف الرسائل القديمة منه.', 'error'); return; }
+    try {
+      Sms.run(await file.text());
+    } catch (err) {
+      UI.toast('تعذّرت قراءة الملف.', 'error');
+    }
+  },
+
+  openSummary(batch) {
+    const added = batch.added.map((id) => state.transactions.find((t) => t.id === id)).filter(Boolean);
+    const total = Utils.sum(added, (t) => t.amount);
+    const blank = added.filter((t) => t.categoryId === '');
+    const known = added.filter((t) => t.categoryId !== '');
+    // المكررة لا تُعرض واحدة واحدة لأن ملف الرسائل يحتوي القديم دائمًا
+    const seenCount = batch.skipped.filter((x) => x.reason === 'seen').length;
+    const others = batch.skipped.filter((x) => x.reason !== 'seen');
+    const nothing = !added.length && !batch.fixed.length;
+    UI.modal({
+      title: nothing ? 'لا توجد مصروفات جديدة' : 'تمت الإضافة من الرسائل',
+      body: `
+        ${added.length ? `<div class="summary-strip"><span>المصروفات: <b>${added.length}</b></span><span>الإجمالي: <b>${Utils.money(total)}</b></span></div>` : ''}
+        ${blank.length ? `<h3 class="section-title" style="margin-top:12px">اختر التصنيف</h3><div id="smsClassify">${blank.map(Sms.classifyItem).join('')}</div>` : ''}
+        ${known.length ? `<ul class="list">${known.map(C.expenseRow).join('')}</ul>` : ''}
+        ${batch.fixed.map((f) => `<div class="callout good" style="margin-top:10px">${Utils.icon('check')}<p>«${Utils.escape(f.name)}» بمبلغ ${Utils.money(f.amount)} عُلّم مدفوعًا في المصاريف الشهرية.</p></div>`).join('')}
+        ${others.length ? `<h3 class="section-title" style="margin-top:16px">لم تُضف</h3><ul class="list">${others.slice(-30).map((x) => `
+          <li class="row"><div class="row-main"><div class="row-title">${Sms.REASONS[x.reason]}</div><div class="row-sub">${Utils.escape(x.text)}</div></div></li>`).join('')}</ul>` : ''}
+        ${seenCount ? `<p class="field-hint" style="margin-top:12px">رسائل مضافة من قبل: ${seenCount}</p>` : ''}
+        ${nothing && !batch.skipped.length ? '<p class="section-sub">لم يُعثر على رسائل في النص.</p>' : ''}
+        <div class="form-actions" style="margin-top:16px">
+          <button type="button" class="btn btn-primary btn-lg" data-action="close-modal">تم</button>
+          ${nothing ? '' : '<button type="button" class="btn btn-secondary btn-lg" data-action="sms-undo">تراجع</button>'}
+        </div>`,
+    });
+  },
+
+  undo() {
+    const b = Sms.lastBatch;
+    if (!b) return;
+    const ids = new Set(b.added);
+    const keys = new Set(b.keys);
+    state.transactions = state.transactions.filter((t) => !ids.has(t.id));
+    state.settings.smsSeen = state.settings.smsSeen.filter((k) => !keys.has(k));
+    b.fixed.forEach((f) => {
+      const item = Data.monthById(f.monthId)?.fixedItems.find((i) => i.id === f.id);
+      if (item) { item.paid = false; item.paidDate = null; }
+    });
+    Sms.lastBatch = null;
+    Store.save('settings', 'transactions', 'months');
+    UI.closeAllModals();
+    UI.toast('تم التراجع عن الإضافة');
+    App.render();
+  },
+
+  /* ---------- التصنيف ---------- */
+  classifyItem(t) {
+    return `
+      <div class="sms-item" data-sms-item="${t.id}">
+        <div style="display:flex;justify-content:space-between;gap:10px">
+          <div class="row-main"><div class="row-title">${Utils.escape(t.description || 'مصروف')}</div><div class="row-sub">${DateUtils.relative(t.date)}</div></div>
+          <div class="row-amount">${Utils.money(t.amount)}</div>
+        </div>
+        <div class="chips">${state.categories.map((c) => `<button type="button" class="chip-add" data-action="sms-set-cat" data-id="${t.id}" data-cat="${Utils.escape(c.id)}">${c.icon} ${Utils.escape(c.name)}</button>`).join('')}</div>
+      </div>`;
+  },
+
+  openClassify() {
+    const list = Data.uncategorized();
+    if (!list.length) { UI.toast('كل المصروفات مصنّفة'); return; }
+    UI.modal({
+      title: 'مصروفات بدون تصنيف',
+      body: `<p class="section-sub">اختر مرة واحدة، وسيتذكر التطبيق المتجر في المرات القادمة.</p><div id="smsClassify">${list.slice(0, 50).map(Sms.classifyItem).join('')}</div>`,
+    });
+  },
+
+  setCategory(id, categoryId) {
+    const t = state.transactions.find((x) => x.id === id);
+    if (!t || !state.categories.some((c) => c.id === categoryId)) return;
+    t.categoryId = categoryId;
+    const same = Sms.learn(t);
+    Store.save('transactions');
+    [id, ...same].forEach((x) => document.querySelector(`[data-sms-item="${x}"]`)?.remove());
+    const box = document.getElementById('smsClassify');
+    if (box && !box.children.length) box.innerHTML = '<p class="section-sub" style="padding:12px 0">تم تصنيف الكل ✅</p>';
+    App.render();
+  },
+
+  /** يتذكر تصنيف المتجر ويطبقه على مصروفاته غير المصنفة. يعيد معرّفاتها */
+  learn(t) {
+    const key = t.source === 'sms' ? BankSms.merchantKey(t.merchant || '') : '';
+    if (!key || t.categoryId === '') return [];
+    state.settings.smsMerchants = { ...state.settings.smsMerchants, [key]: t.categoryId };
+    const same = Data.uncategorized().filter((x) => BankSms.merchantKey(x.merchant || '') === key);
+    same.forEach((x) => { x.categoryId = t.categoryId; });
+    Store.save('settings');
+    return same.map((x) => x.id);
+  },
+
+  submitSettings(form) {
+    const raw = Utils.toLatinDigits(form.querySelector('[name="accounts"]').value).trim();
+    const list = raw ? raw.split(/[\s,;\-]+/).filter(Boolean) : [];
+    if (list.some((x) => !/^\d{3,6}$/.test(x)) || list.length > 10) {
+      Forms.showErrors(form, { accounts: 'اكتب آخر 4 أرقام فقط، وافصل بين الأرقام بفاصلة.' });
+      return;
+    }
+    Forms.showErrors(form, {});
+    state.settings.smsAccounts = [...new Set(list)];
+    Store.save('settings');
+    UI.toast(list.length ? 'تم حفظ أرقام الحساب' : 'ستُقبل رسائل كل الحسابات');
+    App.render();
+  },
+
+  openGuide() {
+    const url = `${location.origin}${location.pathname.replace(/index\.html$/, '')}#sms=`;
+    UI.closeAllModals();
+    UI.modal({
+      title: 'التقاط رسائل البنك في الآيفون',
+      body: `
+        <p class="section-sub">الآيفون لا يسمح لأي موقع بقراءة الرسائل، لذلك يلتقطها تطبيق «الاختصارات» (Shortcuts) ويحفظها في ملف على جهازك. تُجهّز مرة واحدة.</p>
+        <h3 class="section-title" style="margin:16px 0 8px">الإعداد</h3>
+        <ol class="sms-steps">
+          <li>افتح «الاختصارات» ثم «التحكم التلقائي» (Automation)، واضغط + واختر «رسالة» (Message).</li>
+          <li>في «المرسل» اختر رقم البنك، أو اكتب في «تحتوي الرسالة على» كلمة ثابتة في رسائل الخصم مثل «شراء».</li>
+          <li>اختر «التشغيل فورًا» (Run Immediately)، أو أوقف «السؤال قبل التشغيل» إذا ظهر لك، ثم أنشئ تحكمًا فارغًا.</li>
+          <li>أضف إجراء «نص» (Text) واكتب فيه سطرين. الأول: <code>@@</code> ثم مسافة ثم المتغير «التاريخ الحالي» بتنسيق ISO 8601 مع الوقت. الثاني: المتغير «إدخال الاختصار» (Shortcut Input).</li>
+          <li>أضف إجراء «إلحاق بملف نصي» (Append to Text File)، واسم الملف <code>bank.txt</code>، مع تفعيل «سطر جديد» (Make New Line).</li>
+        </ol>
+        <h3 class="section-title" style="margin:16px 0 8px">الاستخدام</h3>
+        <p class="section-sub">اضغط «من الرسائل» ثم «اختيار ملف الرسائل» واختر <b>bank.txt</b> من مجلد Shortcuts في iCloud Drive. تُضاف الرسائل الجديدة فقط، ولا يتكرر القديم.</p>
+        <h3 class="section-title" style="margin:16px 0 8px">بدون أي ضغطة، إذا كنت تفتح التطبيق من Safari</h3>
+        <p class="section-sub">بدل الملف، استخدم إجراء «ترميز عنوان URL» (URL Encode) على «إدخال الاختصار»، ثم «فتح عناوين URL» (Open URLs) بهذا الرابط وبعده النص المرمّز:</p>
+        <p class="sms-steps" style="padding:8px 0"><code>${Utils.escape(url)}</code></p>
+        <p class="section-sub">يفتح Safari مع كل رسالة ويضيف المصروف مباشرة. بيانات أيقونة الشاشة الرئيسية منفصلة عن Safari، فلا تصلح هذه الطريقة معها.</p>`,
+    });
+  },
+};
+
+/* =========================================================
    11. Actions — جميع أزرار التطبيق (data-action)
    ========================================================= */
 const Actions = {
@@ -2825,6 +3129,8 @@ const Actions = {
     });
     if (!ok) return;
     state.transactions.forEach((t) => { if (t.type === 'expense' && t.categoryId === id) t.categoryId = 'other'; });
+    Object.entries(state.settings.smsMerchants).forEach(([k, v]) => { if (v === id) delete state.settings.smsMerchants[k]; });
+    Store.save('settings');
     state.categories = state.categories.filter((c) => c.id !== id);
     if (state.ui.filters.category === id) state.ui.filters.category = 'all';
     Store.save('categories', 'transactions');
@@ -2936,6 +3242,25 @@ const Actions = {
   },
 
   'adjust-balance'() { Forms.openAdjust(); },
+
+  /* ---------- رسائل البنك ---------- */
+  'sms-open'() { if (state.settings.setupDone) Sms.open(); },
+  'sms-guide'() { Sms.openGuide(); },
+  'sms-classify'() { UI.closeAllModals(); Sms.openClassify(); },
+  'sms-undo'() { Sms.undo(); },
+  'sms-file'() { document.getElementById('smsFile').click(); },
+  async 'sms-paste'() {
+    const box = document.getElementById('smsText');
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) { UI.toast('الحافظة فارغة. انسخ رسالة البنك أولًا.', 'warn'); return; }
+      box.value = text;
+    } catch (err) {
+      UI.toast('اضغط مطولًا داخل المربع ثم اختر «لصق».', 'info');
+      box.focus();
+    }
+  },
+  'sms-set-cat'({ id, cat }) { Sms.setCategory(id, cat); },
 
   'adjust-reason'({ reason }, el) {
     const input = el.closest('form').querySelector('[name="reason"]');
@@ -3171,6 +3496,9 @@ const Backup = {
       theme: ['light', 'dark', 'auto'].includes(s.theme) ? s.theme : 'auto',
       setupDone: !!s.setupDone,
       createdAt: typeof s.createdAt === 'string' ? s.createdAt : null,
+      smsAccounts: (Array.isArray(s.smsAccounts) ? s.smsAccounts : []).map(String).filter((x) => /^\d{3,6}$/.test(x)).slice(0, 10),
+      smsSeen: (Array.isArray(s.smsSeen) ? s.smsSeen : []).filter((x) => typeof x === 'string' && x.length <= 24).slice(-Sms.SEEN_LIMIT),
+      smsMerchants: {},
     };
 
     const arr = (v) => (Array.isArray(v) ? v : []);
@@ -3180,6 +3508,9 @@ const Backup = {
       .map((c) => ({ id: str(c.id, 40), name: str(c.name, 24), icon: str(c.icon, 4) || '🏷️', builtIn: !!c.builtIn }));
     if (!categories.some((c) => c.id === 'other')) categories.push(Utils.clone(DEFAULT_CATEGORIES.at(-1)));
     const catIds = new Set(categories.map((c) => c.id));
+    if (Utils.isPlainObject(s.smsMerchants)) {
+      settings.smsMerchants = Object.fromEntries(Object.entries(s.smsMerchants).filter(([k, v]) => k.length <= 60 && catIds.has(v)).slice(0, 1000));
+    }
 
     const fixedExpenses = arr(src.fixedExpenses)
       .filter((f) => Utils.isPlainObject(f) && f.id && f.name && Number.isFinite(amt(f.amount)))
@@ -3213,9 +3544,10 @@ const Backup = {
         if (t.type === 'expense') {
           return {
             id: str(t.id, 40) || Utils.uid('tx_'), type: 'expense', amount: amt(t.amount),
-            categoryId: catIds.has(t.categoryId) ? t.categoryId : 'other',
+            categoryId: t.categoryId === '' || catIds.has(t.categoryId) ? t.categoryId : 'other',
             description: str(t.description, 120), date: t.date,
             account: t.account === 'extra' ? 'extra' : 'main',
+            ...(t.source === 'sms' ? { source: 'sms', merchant: str(t.merchant, 60) } : {}),
             createdAt: t.createdAt || new Date().toISOString(),
           };
         }
@@ -3358,6 +3690,7 @@ const App = {
    * يفتح نافذة إضافة مصروف مباشرة ثم يُنظّف الرابط.
    */
   handleLaunchAction() {
+    if (Sms.consumeHash()) return;
     const params = new URLSearchParams(location.search);
     const action = params.get('action');
     if (!action) return;
@@ -3367,6 +3700,7 @@ const App = {
     if (!state.settings.setupDone) return;
     if (action === 'add-expense') Actions['add-expense']();
     else if (action === 'salary') Actions['salary-arrived']();
+    else if (action === 'sms') Actions['sms-open']();
   },
 
   renderNav() {
@@ -3451,6 +3785,8 @@ const App = {
       salary: Forms.submitSalary,
       fund: Forms.submitFund,
       adjust: Forms.submitAdjust,
+      sms: Sms.submit,
+      smsSettings: Sms.submitSettings,
       setup: Forms.submitSetup,
       settings: Forms.submitSettings,
       category: (form) => {
@@ -3501,6 +3837,7 @@ const App = {
         state.ui.analyticsScope = t.value;
         App.render();
       }
+      if (t.id === 'smsFile') Sms.readFile(t);
       if (t.name === 'categoryId') {
         const form = t.closest('form');
         if (form) Forms.setError(form, 'categoryId', '');
@@ -3529,6 +3866,7 @@ const App = {
 
     window.addEventListener('hashchange', () => {
       UI.closeAllModals();
+      if (Sms.consumeHash()) return;
       App.render();
     });
 

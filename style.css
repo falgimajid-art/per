@@ -947,3 +947,13 @@ input[type="date"].input { direction: rtl; text-align: right; }
   .sidebar, .bottom-nav, .topbar-actions, .toast-root { display: none !important; }
   .app { display: block; }
 }
+
+/* ---------- 22. رسائل البنك ---------- */
+.callout-btn { width: 100%; border: 0; text-align: right; margin-bottom: 12px; font-weight: 600; }
+.sms-item { padding: 12px 0; border-bottom: 1px solid var(--border); }
+.sms-item:last-child { border-bottom: 0; }
+.sms-item .chips { margin-top: 10px; }
+.sms-item .chip-add { border-style: solid; }
+.sms-steps { display: grid; gap: 10px; padding-inline-start: 20px; margin: 0; font-size: var(--text-sm); }
+.sms-steps code { direction: ltr; unicode-bidi: isolate; background: var(--surface-2); padding: 1px 6px; border-radius: 6px; word-break: break-all; }
+.hero-actions .btn { padding-inline: 12px; }
