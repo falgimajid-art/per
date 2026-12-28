@@ -1421,7 +1421,6 @@ const Pages = {
           ${notes.length ? `<p class="hero-note">${notes.map((n) => `<span>${n}</span>`).join('')}</p>` : ''}
           <div class="hero-actions">
             <button type="button" class="btn btn-hero" data-action="add-expense">${Utils.icon('plus')} إضافة مصروف</button>
-            <button type="button" class="btn btn-hero-ghost" data-action="sms-open">${Utils.icon('inbox')} من الرسائل</button>
           </div>
         </section>
 
@@ -3063,7 +3062,7 @@ const Sms = {
           <li>أضف إجراء «إلحاق بملف نصي» (Append to Text File)، واسم الملف <code>bank.txt</code>، مع تفعيل «سطر جديد» (Make New Line).</li>
         </ol>
         <h3 class="section-title" style="margin:16px 0 8px">الاستخدام</h3>
-        <p class="section-sub">اضغط «من الرسائل» ثم «اختيار ملف الرسائل» واختر <b>bank.txt</b> من مجلد Shortcuts في iCloud Drive. تُضاف الرسائل الجديدة فقط، ولا يتكرر القديم.</p>
+        <p class="section-sub">من صفحة المصروفات اضغط «إضافة من رسائل البنك» ثم «اختيار ملف الرسائل» واختر <b>bank.txt</b> من مجلد Shortcuts في iCloud Drive. تُضاف الرسائل الجديدة فقط، ولا يتكرر القديم.</p>
         <h3 class="section-title" style="margin:16px 0 8px">بدون أي ضغطة، إذا كنت تفتح التطبيق من Safari</h3>
         <p class="section-sub">بدل الملف، استخدم إجراء «ترميز عنوان URL» (URL Encode) على «إدخال الاختصار»، ثم «فتح عناوين URL» (Open URLs) بهذا الرابط وبعده النص المرمّز:</p>
         <p class="sms-steps" style="padding:8px 0"><code>${Utils.escape(url)}</code></p>
