@@ -109,11 +109,13 @@ const BankSms = (() => {
 
   function findTime(n) {
     const m = n.match(/(?:^|[^\d:])(\d{1,2}):(\d{2})(?::\d{2})?[ \t]*(am|pm|ص|م)?(?![\d\u0600-\u06FFa-z])/);
-    if (!m || +m[1] > 23 || +m[2] > 59) return '';
+    if (!m || +m[1] > 23 || +m[2] > 59) return { time: '', sure: false };
     let h = +m[1];
+    // بعض البنوك تكتب 05:52 للمساء بدون ص/م، فلا يُعتمد عليها وحدها
+    const sure = !!m[3] || h === 0 || h > 12;
     if ((m[3] === 'pm' || m[3] === 'م') && h < 12) h += 12;
     if ((m[3] === 'am' || m[3] === 'ص') && h === 12) h = 0;
-    return `${pad(h)}:${m[2]}`;
+    return { time: `${pad(h)}:${m[2]}`, sure };
   }
 
   /* ---------- الحساب ---------- */
@@ -137,7 +139,7 @@ const BankSms = (() => {
     ['coffee', ['coffee', 'cafe', 'caffe', 'roast', 'espresso', 'starbucks', 'barns', 'barn s', 'dunkin', 'tim horton', 'half million', 'dose', 'java time', 'costa', 'قهوه', 'كوفي', 'كافيه', 'مقهي', 'محمصه', 'بارنز', 'ستاربكس', 'دانكن', 'نصف مليون']],
     ['transport', ['uber', 'careem', 'bolt', 'jeeny', 'kaiian', 'taxi', 'parking', 'mawaqif', 'mawgif', 'saptco', 'railway', 'metro', 'saudia', 'saudi airlines', 'flynas', 'flyadeal', 'car wash', 'rent a car', 'theeb', 'اوبر', 'كريم', 'جيني', 'مواقف', 'تاكسي', 'سابتكو', 'قطار', 'الخطوط', 'طيران', 'مغسله سيارات', 'تاجير سيارات']],
     ['health', ['pharmac', 'nahdi', 'al dawaa', 'aldawaa', 'whites', 'hospital', 'clinic', 'medical', 'dental', 'optic', 'صيدلي', 'النهدي', 'الدواء', 'مستشفي', 'عياده', 'مستوصف', 'طبي', 'اسنان', 'بصريات']],
-    ['food', ['restaurant', 'resturant', 'rest.', 'burger', 'pizza', 'shawarma', 'shawerma', 'broast', 'grill', 'kitchen', 'kfc', 'mcdonald', 'albaik', 'al baik', 'kudu', 'herfy', 'hardee', 'subway', 'domino', 'maestro', 'little caesar', 'hungerstation', 'hunger station', 'jahez', 'keeta', 'mrsool', 'toyou', 'the chefz', 'ninja', 'bakery', 'bakeries', 'sweets', 'juice', 'buffet', 'food', 'مطعم', 'مطاعم', 'مطبخ', 'مندي', 'بخاري', 'شاورما', 'برجر', 'بيتزا', 'بروست', 'مشويات', 'البيك', 'كودو', 'هرفي', 'هنقرستيشن', 'جاهز', 'مرسول', 'كيتا', 'مخبز', 'مخابز', 'حلويات', 'عصير', 'عصائر', 'بوفيه', 'فطائر']],
+    ['food', ['restaurant', 'resturant', 'rest.', 'burger', 'pizza', 'shawarma', 'shawerma', 'broast', 'grill', 'kitchen', 'kfc', 'mcdonald', 'albaik', 'al baik', 'kudu', 'herfy', 'hardee', 'subway', 'domino', 'maestro', 'little caesar', 'hungerstation', 'hunger station', 'jahez', 'keeta', 'mrsool', 'toyou', 'the chefz', 'ninja', 'bakery', 'bakeries', 'aghdhiya', 'aghthiya', 'aghziya', 'اغذيه', 'sweets', 'juice', 'buffet', 'food', 'مطعم', 'مطاعم', 'مطبخ', 'مندي', 'بخاري', 'شاورما', 'برجر', 'بيتزا', 'بروست', 'مشويات', 'البيك', 'كودو', 'هرفي', 'هنقرستيشن', 'جاهز', 'مرسول', 'كيتا', 'مخبز', 'مخابز', 'حلويات', 'عصير', 'عصائر', 'بوفيه', 'فطائر']],
     ['home', ['panda', 'danube', 'tamimi', 'othaim', 'lulu', 'carrefour', 'farm superstore', 'farm ', 'bindawood', 'nesto', 'spinneys', 'supermarket', 'super market', 'hypermarket', 'hyper', 'grocery', 'baqala', 'market', 'mini mart', 'ikea', 'saco', 'home box', 'home centre', 'abyat', 'بنده', 'الدانوب', 'التميمي', 'العثيم', 'لولو', 'كارفور', 'المزرعه', 'بن داود', 'نستو', 'بقاله', 'تموينات', 'سوبرماركت', 'سوبر ماركت', 'ماركت', 'اسواق', 'خضار', 'ملحمه', 'ايكيا', 'ساكو', 'ابيات', 'مغسله']],
     ['clothes', ['zara', 'h&m', 'h & m', 'max fashion', 'centrepoint', 'redtag', 'red tag', 'namshi', 'shein', 'splash', 'nike', 'adidas', 'sun and sand', 'fashion', 'shoes', 'tailor', 'thobe', 'ملابس', 'ازياء', 'احذيه', 'خياط', 'عبايات', 'ثوب', 'شي ان', 'نمشي']],
     ['tech', ['jarir', 'extra stores', 'extra ', 'apple.com', 'apple com', 'itunes', 'google', 'microsoft', 'openai', 'anthropic', 'stc', 'mobily', 'zain', 'salam', 'virgin mobile', 'lebara', 'telecom', 'mobile', 'computer', 'جرير', 'اكسترا', 'موبايلي', 'زين', 'اتصالات', 'جوالات', 'الكترونيات']],
@@ -217,7 +219,7 @@ const BankSms = (() => {
     const n = norm(raw);
     const rec = clean(received).match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/);
     const ref = rec && rec[1] <= today ? rec[1] : today;
-    const ownTime = findTime(n);
+    const { time: ownTime, sure: timeSure } = findTime(n);
     const key = hash(n.replace(/\s+/g, ' ') + (ownTime ? '' : `|${clean(received)}`));
     const fail = (reason) => ({ ok: false, reason, key, body: raw });
 
@@ -234,6 +236,8 @@ const BankSms = (() => {
     if (found.error) return fail(found.error);
 
     const msgDate = findDate(n, ref);
+    // وقت وصول الرسالة في نفس اليوم أدق من الوقت المكتوب فيها
+    const receivedTime = rec && rec[2] && (msgDate || ref) === rec[1] ? rec[2] : '';
     const masked = /\*|x{2,}|بطاقه|حساب|card|account|(?:^|\n)[ \t]*من[ \t]*:?[ \t]*\d{3,}/.test(rest);
     // الإعلانات قد تحتوي مبلغًا وكلمة "شراء"؛ رسالة العملية فيها حساب أو تاريخ أو متجر واضح
     if (!masked && !msgDate && !merchant) return fail('notDebit');
@@ -245,7 +249,7 @@ const BankSms = (() => {
       merchant: atm ? '' : merchant,
       description: atm ? 'سحب نقدي من الصراف' : merchant || raw.split('\n')[0].slice(0, 60),
       date: msgDate || ref,
-      time: ownTime || (rec && rec[2]) || '',
+      time: receivedTime || (timeSure ? ownTime : ''),
       categoryId: atm ? '' : categorize(merchant, learned),
     };
   }
