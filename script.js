@@ -3079,6 +3079,9 @@ const Sms = {
    ========================================================= */
 const Inbox = {
   KEY: 'mm_inbox',
+  LOG_KEY: 'mm_inbox_log',
+  LOG_LIMIT: 15,
+  handled: new Set(), // تعليقات عولجت ولم يكتمل حذفها
   EVERY_MS: 20 * 1000,
   busy: false,
   lastError: '',
@@ -3134,17 +3137,19 @@ const Inbox = {
       Inbox.lastError = '';
       if (!comments.length) { if (manual) UI.toast('الاتصال سليم، ولا توجد رسائل جديدة.'); return; }
 
-      const text = comments.map((c) => {
+      const texts = comments.filter((c) => !Inbox.handled.has(c.id)).map((c) => {
         const body = String(c.body || '').trim();
         return /^@@/.test(body) ? body : `@@ ${Inbox.localIso(c.created_at)}\n${body}`;
-      }).join('\n');
-      const batch = Sms.process(text);
+      });
+      const batch = Sms.process(texts.join('\n'));
+      batch.empty = texts.filter((t) => !BankSms.split(t).length).length;
 
       // لا تُحذف الرسائل من الصندوق إلا بعد التأكد من حفظها على الجهاز
       const saved = new Set(Storage.read(STORAGE_KEYS.settings, {}).smsSeen || []);
       if (!batch.keys.every((k) => saved.has(k))) return;
 
-      Inbox.report(batch, manual);
+      comments.forEach((c) => Inbox.handled.add(c.id));
+      if (texts.length) { Inbox.log(batch); Inbox.report(batch, manual); }
       for (const c of comments) {
         await Inbox.api(cfg, 'DELETE', `https://api.github.com/repos/${cfg.repo}/issues/comments/${c.id}`)
           .catch((err) => { if (err.status !== 404) throw err; });
@@ -3159,15 +3164,46 @@ const Inbox = {
     }
   },
 
+  /** سجل آخر الرسائل الواصلة وسبب عدم خصمها، لأنها تُحذف من الصندوق */
+  log(batch) {
+    const at = `${DateUtils.today()} ${new Date().toTimeString().slice(0, 5)}`;
+    const rows = [
+      ...batch.added.map((id) => state.transactions.find((t) => t.id === id)).filter(Boolean)
+        .map((t) => ({ at, title: 'انخصمت', text: `${t.description} · ${Utils.money(t.amount)}` })),
+      ...batch.fixed.map((f) => ({ at, title: 'عُلّمت مدفوعة في المصاريف الشهرية', text: `${f.name} · ${Utils.money(f.amount)}` })),
+      ...batch.skipped.map((x) => ({ at, title: `لم تُخصم: ${Sms.REASONS[x.reason]}`, text: x.text })),
+      ...Array.from({ length: batch.empty }, () => ({ at, title: 'وصلت فارغة من الاختصار', text: 'تشغيل يدوي، أو أن نص الرسالة غير مضاف في الاختصار' })),
+    ];
+    Storage.write(Inbox.LOG_KEY, [...rows, ...Inbox.logRows()].slice(0, Inbox.LOG_LIMIT));
+  },
+
+  logRows() {
+    const rows = Storage.read(Inbox.LOG_KEY, []);
+    return Array.isArray(rows) ? rows : [];
+  },
+
+  logView() {
+    const rows = Inbox.logRows();
+    return `
+      <h3 class="section-title" style="margin-top:18px">آخر الرسائل الواصلة</h3>
+      ${rows.length ? `<ul class="list">${rows.map((r) => `
+        <li class="row"><div class="row-main"><div class="row-title">${Utils.escape(r.title)}</div><div class="row-sub">${Utils.escape(r.text)}</div><div class="row-sub"><bdi>${Utils.escape(r.at)}</bdi></div></div></li>`).join('')}</ul>`
+        : '<p class="field-hint">لم تصل أي رسالة من الاختصار حتى الآن.</p>'}`;
+  },
+
   report(batch, manual) {
-    if (batch.added.length || batch.fixed.length) App.render();
+    if (batch.added.length || batch.fixed.length || location.hash === '#settings') App.render();
     // رسالة خصم لم يُعرف مبلغها: يجب أن يراها المستخدم لأنها ستُحذف من الصندوق
     if (batch.skipped.some((x) => ['foreign', 'noAmount'].includes(x.reason)) && !UI.topModal()) { Sms.openSummary(batch); return; }
     const added = batch.added.map((id) => state.transactions.find((t) => t.id === id)).filter(Boolean);
     if (added.length === 1) UI.toast(`انخصم ${Utils.money(added[0].amount)} — ${added[0].description}`, 'success', 5000);
     else if (added.length) UI.toast(`انخصم ${Utils.money(Utils.sum(added, (t) => t.amount))} من ${added.length} رسائل`, 'success', 5000);
     else if (batch.fixed.length) UI.toast(`«${batch.fixed[0].name}» عُلّم مدفوعًا`, 'success', 5000);
-    else if (manual) UI.toast('لا توجد مصروفات جديدة في الرسائل.');
+    else {
+      const why = batch.skipped.find((x) => ['seen', 'recorded', 'before', 'adjusted', 'otherAccount'].includes(x.reason)) || (manual && batch.skipped[0]);
+      if (why) UI.toast(`وصلت رسالة ولم تُخصم: ${Sms.REASONS[why.reason]}`, 'error', 7000);
+      else if (batch.empty) UI.toast('وصلت رسالة فارغة من الاختصار.', 'error', 6000);
+    }
   },
 
   /* ---------- الربط ---------- */
@@ -3182,7 +3218,8 @@ const Inbox = {
           <button type="button" class="btn btn-soft btn-sm" data-action="inbox-copy" data-what="auth">نسخ قيمة Authorization</button>
           <button type="button" class="btn btn-secondary btn-sm" data-action="inbox-sync">فحص الآن</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="inbox-off">إيقاف الربط</button>
-        </div>`;
+        </div>
+        ${Inbox.logView()}`;
     }
     const link = 'https://github.com/settings/personal-access-tokens/new?name=money-inbox&description=Money%20app%20inbox&issues=write';
     return `
@@ -3240,6 +3277,7 @@ const Inbox = {
     const ok = await UI.confirm({ title: 'إيقاف الربط', message: 'لن تُسحب الرسائل تلقائيًا، وسيُحذف الرمز من هذا الجهاز. مصروفاتك تبقى كما هي.', confirmText: 'إيقاف', danger: true });
     if (!ok) return;
     Storage.remove(Inbox.KEY);
+    Storage.remove(Inbox.LOG_KEY);
     App.render();
   },
 
@@ -3576,6 +3614,7 @@ const Actions = {
     if (!ok) return;
     Store.clearAll();
     Storage.remove(Inbox.KEY);
+    Storage.remove(Inbox.LOG_KEY);
     UI.closeAllModals();
     UI.applyTheme();
     location.hash = '#dashboard';
