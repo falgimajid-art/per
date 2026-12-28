@@ -2060,6 +2060,11 @@ const Pages = {
           </section>
 
           <section class="card">
+            <div class="card-head"><h3 class="card-title">${Utils.icon('repeat')} الخصم التلقائي</h3></div>
+            ${Inbox.card()}
+          </section>
+
+          <section class="card">
             <div class="card-head"><h3 class="card-title">${Utils.icon('sun')} المظهر</h3></div>
             <div class="seg" role="group" aria-label="المظهر">
               <button type="button" data-action="set-theme" data-theme="light" class="${s.theme === 'light' ? 'is-active' : ''}">فاتح</button>
@@ -2070,7 +2075,7 @@ const Pages = {
 
           <section class="card">
             <div class="card-head"><h3 class="card-title">${Utils.icon('lock')} الخصوصية والتخزين</h3></div>
-            <p class="section-sub">كل البيانات محفوظة في localStorage داخل هذا المتصفح فقط. لا يوجد خادم ولا تسجيل دخول. حجم البيانات الحالي: <b>${Storage.usageKB()} كيلوبايت</b>.</p>
+            <p class="section-sub">كل البيانات محفوظة في localStorage داخل هذا المتصفح فقط. لا يوجد خادم ولا تسجيل دخول${Inbox.config() ? '، ما عدا رسائل البنك التي تمر مؤقتًا على صندوقك الخاص في GitHub' : ''}. حجم البيانات الحالي: <b>${Storage.usageKB()} كيلوبايت</b>.</p>
             <p class="section-sub" style="margin-top:8px">مسح بيانات الموقع من إعدادات المتصفح سيحذف بياناتك، لذا صدّر نسخة احتياطية بانتظام.</p>
           </section>
 
@@ -3068,6 +3073,186 @@ const Sms = {
 };
 
 /* =========================================================
+   10-ج. Inbox — الخصم التلقائي: سحب رسائل البنك من صندوق خاص على GitHub
+   الاختصار يضيف الرسالة كتعليق في مستودع خاص، والتطبيق يسجلها ثم يحذف التعليق.
+   الرمز يُحفظ على هذا الجهاز فقط ولا يدخل في النسخة الاحتياطية.
+   ========================================================= */
+const Inbox = {
+  KEY: 'mm_inbox',
+  EVERY_MS: 20 * 1000,
+  busy: false,
+  lastError: '',
+
+  config() {
+    const c = Storage.read(Inbox.KEY, null);
+    return c && c.repo && c.token ? c : null;
+  },
+
+  defaultRepo() {
+    const m = location.hostname.match(/^([a-z0-9-]+)\.github\.io$/i);
+    return m ? `${m[1]}/money-inbox` : '';
+  },
+
+  commentsUrl(repo) { return `https://api.github.com/repos/${repo}/issues/1/comments`; },
+
+  async api(cfg, method, url, body) {
+    const res = await fetch(url, {
+      method,
+      cache: 'no-store',
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        Accept: 'application/vnd.github+json',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
+    return res.status === 204 ? null : res.json();
+  },
+
+  errorText(err) {
+    if (err.status === 401) return 'الرمز غير صحيح أو انتهت صلاحيته. أنشئ رمزًا جديدًا.';
+    if (err.status === 403) return 'الرمز لا يملك صلاحية Issues: Read and write، أو تجاوزت حد الطلبات مؤقتًا.';
+    if (err.status === 404) return 'لم يُعثر على الصندوق. تأكد من اسمه ومن اختياره عند إنشاء الرمز.';
+    if (err.status) return `تعذّر الاتصال بالصندوق (${err.status}).`;
+    return 'لا يوجد اتصال بالإنترنت.';
+  },
+
+  /** 2026-12-28T17:54:32Z ← التوقيت المحلي */
+  localIso(utc) {
+    const d = new Date(utc);
+    return `${DateUtils.toISO(d)}T${DateUtils.pad(d.getHours())}:${DateUtils.pad(d.getMinutes())}:${DateUtils.pad(d.getSeconds())}`;
+  },
+
+  async sync({ manual = false } = {}) {
+    const cfg = Inbox.config();
+    // لا نقاطع المستخدم أثناء تعبئة نافذة؛ تُعاد المحاولة بعد ثوانٍ
+    if (!cfg || Inbox.busy || !state.settings.setupDone || (!manual && (document.hidden || UI.topModal()))) return;
+    Inbox.busy = true;
+    try {
+      const comments = await Inbox.api(cfg, 'GET', `${Inbox.commentsUrl(cfg.repo)}?per_page=100`);
+      Inbox.lastError = '';
+      if (!comments.length) { if (manual) UI.toast('الاتصال سليم، ولا توجد رسائل جديدة.'); return; }
+
+      const text = comments.map((c) => {
+        const body = String(c.body || '').trim();
+        return /^@@/.test(body) ? body : `@@ ${Inbox.localIso(c.created_at)}\n${body}`;
+      }).join('\n');
+      const batch = Sms.process(text);
+
+      // لا تُحذف الرسائل من الصندوق إلا بعد التأكد من حفظها على الجهاز
+      const saved = new Set(Storage.read(STORAGE_KEYS.settings, {}).smsSeen || []);
+      if (!batch.keys.every((k) => saved.has(k))) return;
+
+      Inbox.report(batch, manual);
+      for (const c of comments) {
+        await Inbox.api(cfg, 'DELETE', `https://api.github.com/repos/${cfg.repo}/issues/comments/${c.id}`)
+          .catch((err) => { if (err.status !== 404) throw err; });
+      }
+    } catch (err) {
+      const text = Inbox.errorText(err);
+      // خطأ الرمز يظهر مرة واحدة، وانقطاع الإنترنت لا يزعج المستخدم
+      if (manual || (err.status && Inbox.lastError !== text)) UI.toast(text, 'error', 6000);
+      Inbox.lastError = text;
+    } finally {
+      Inbox.busy = false;
+    }
+  },
+
+  report(batch, manual) {
+    if (batch.added.length || batch.fixed.length) App.render();
+    // رسالة خصم لم يُعرف مبلغها: يجب أن يراها المستخدم لأنها ستُحذف من الصندوق
+    if (batch.skipped.some((x) => ['foreign', 'noAmount'].includes(x.reason)) && !UI.topModal()) { Sms.openSummary(batch); return; }
+    const added = batch.added.map((id) => state.transactions.find((t) => t.id === id)).filter(Boolean);
+    if (added.length === 1) UI.toast(`انخصم ${Utils.money(added[0].amount)} — ${added[0].description}`, 'success', 5000);
+    else if (added.length) UI.toast(`انخصم ${Utils.money(Utils.sum(added, (t) => t.amount))} من ${added.length} رسائل`, 'success', 5000);
+    else if (batch.fixed.length) UI.toast(`«${batch.fixed[0].name}» عُلّم مدفوعًا`, 'success', 5000);
+    else if (manual) UI.toast('لا توجد مصروفات جديدة في الرسائل.');
+  },
+
+  /* ---------- الربط ---------- */
+  card() {
+    const cfg = Inbox.config();
+    if (cfg) {
+      return `
+        <div class="callout good">${Utils.icon('check')}<p>الخصم التلقائي مفعّل. تُسحب الرسائل عند فتح التطبيق وأثناء استخدامه.</p></div>
+        <p class="field-hint" style="margin:12px 0 8px">انسخ هذين إلى إجراء Get Contents of URL في الاختصار:</p>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">
+          <button type="button" class="btn btn-soft btn-sm" data-action="inbox-copy" data-what="url">نسخ الرابط (URL)</button>
+          <button type="button" class="btn btn-soft btn-sm" data-action="inbox-copy" data-what="auth">نسخ قيمة Authorization</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="inbox-sync">فحص الآن</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="inbox-off">إيقاف الربط</button>
+        </div>`;
+    }
+    const link = 'https://github.com/settings/personal-access-tokens/new?name=money-inbox&description=Money%20app%20inbox&issues=write';
+    return `
+      <form class="form" data-form="inbox" novalidate>
+        <p class="section-sub">تُرسل رسائل الخصم إلى مستودع خاص في حسابك على GitHub، ويسحبها التطبيق ثم يحذفها.</p>
+        ${C.textField({ name: 'repo', label: 'اسم الصندوق', value: Inbox.defaultRepo(), placeholder: 'username/money-inbox', maxlength: 100 })}
+        <div class="field" data-field="token">
+          <label class="label" for="inboxToken">الرمز (Token)</label>
+          <input id="inboxToken" class="input" name="token" type="password" dir="ltr" maxlength="200" placeholder="github_pat_..." autocomplete="off" autocapitalize="off" spellcheck="false">
+          <p class="field-hint">أنشئه من <a class="link-btn" href="${link}" target="_blank" rel="noopener">صفحة GitHub</a>: اختر المستودع money-inbox فقط، وصلاحية Issues: Read and write. يُحفظ على هذا الجهاز فقط.</p>
+          <p class="field-error" data-error-for="token"></p>
+        </div>
+        <button type="submit" class="btn btn-primary">ربط وتجربة</button>
+      </form>`;
+  },
+
+  async submit(form) {
+    const repo = form.querySelector('[name="repo"]').value.trim();
+    const token = form.querySelector('[name="token"]').value.trim();
+    const errors = {};
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) errors.repo = 'اكتبه بهذا الشكل: username/money-inbox';
+    if (!/^[\w-]{20,}$/.test(token)) errors.token = 'الصق الرمز كاملًا كما نسخته من GitHub.';
+    if (!Forms.showErrors(form, errors)) return;
+    const btn = form.querySelector('[type="submit"]');
+    btn.disabled = true;
+    btn.textContent = 'جارٍ التجربة...';
+    const cfg = { repo, token };
+    try {
+      // تجربة فعلية للكتابة والحذف حتى يظهر نقص الصلاحية الآن وليس لاحقًا
+      const c = await Inbox.api(cfg, 'POST', Inbox.commentsUrl(repo), { body: 'connection test' });
+      await Inbox.api(cfg, 'DELETE', `https://api.github.com/repos/${repo}/issues/comments/${c.id}`);
+      if (!Storage.write(Inbox.KEY, cfg)) return;
+      UI.toast('تم الربط. باقي إضافة الإجراء في الاختصار.', 'success', 5000);
+      App.render();
+      Inbox.sync();
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = 'ربط وتجربة';
+      Forms.showErrors(form, { token: Inbox.errorText(err) });
+    }
+  },
+
+  async copy(what) {
+    const cfg = Inbox.config();
+    if (!cfg) return;
+    try {
+      await navigator.clipboard.writeText(what === 'auth' ? `Bearer ${cfg.token}` : Inbox.commentsUrl(cfg.repo));
+      UI.toast('تم النسخ');
+    } catch (err) {
+      UI.toast('تعذّر النسخ من هذا المتصفح.', 'error');
+    }
+  },
+
+  async off() {
+    const ok = await UI.confirm({ title: 'إيقاف الربط', message: 'لن تُسحب الرسائل تلقائيًا، وسيُحذف الرمز من هذا الجهاز. مصروفاتك تبقى كما هي.', confirmText: 'إيقاف', danger: true });
+    if (!ok) return;
+    Storage.remove(Inbox.KEY);
+    App.render();
+  },
+
+  start() {
+    Inbox.sync();
+    setInterval(() => Inbox.sync(), Inbox.EVERY_MS);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) Inbox.sync(); });
+    window.addEventListener('pageshow', (e) => { if (e.persisted) Inbox.sync(); });
+    window.addEventListener('online', () => Inbox.sync());
+  },
+};
+
+/* =========================================================
    11. Actions — جميع أزرار التطبيق (data-action)
    ========================================================= */
 const Actions = {
@@ -3246,6 +3431,9 @@ const Actions = {
   /* ---------- رسائل البنك ---------- */
   'sms-open'() { if (state.settings.setupDone) Sms.open(); },
   'sms-guide'() { Sms.openGuide(); },
+  'inbox-copy'({ what }) { return Inbox.copy(what); },
+  'inbox-sync'() { return Inbox.sync({ manual: true }); },
+  'inbox-off'() { return Inbox.off(); },
   'sms-classify'() { UI.closeAllModals(); Sms.openClassify(); },
   'sms-undo'() { Sms.undo(); },
   'sms-file'() { document.getElementById('smsFile').click(); },
@@ -3387,6 +3575,7 @@ const Actions = {
     });
     if (!ok) return;
     Store.clearAll();
+    Storage.remove(Inbox.KEY);
     UI.closeAllModals();
     UI.applyTheme();
     location.hash = '#dashboard';
@@ -3683,6 +3872,7 @@ const App = {
     App.render();
     App.handleLaunchAction();
     App.registerServiceWorker();
+    Inbox.start();
   },
 
   /**
@@ -3787,6 +3977,7 @@ const App = {
       adjust: Forms.submitAdjust,
       sms: Sms.submit,
       smsSettings: Sms.submitSettings,
+      inbox: Inbox.submit,
       setup: Forms.submitSetup,
       settings: Forms.submitSettings,
       category: (form) => {
